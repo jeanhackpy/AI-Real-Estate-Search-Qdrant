@@ -10,20 +10,15 @@ from qdrant_client import QdrantClient
 import json
 import os
 from sqlalchemy import create_engine
-from llama_index import SQLDatabase, ServiceContext
+from llama_index import SQLDatabase
 from llama_index.indices.struct_store import NLSQLTableQueryEngine
 from pathlib import Path
 from llama_index.vector_stores.qdrant import QdrantVectorStore
 from llama_index.query_engine import (
     SQLAutoVectorQueryEngine,
-    RetrieverQueryEngine,
 )
 from llama_index.tools.query_engine import QueryEngineTool
 from llama_index.indices.vector_store import VectorIndexAutoRetriever
-
-from llama_index.indices.vector_store.retrievers import (
-    VectorIndexAutoRetriever,
-)
 from llama_index.vector_stores.types import MetadataInfo, VectorStoreInfo
 from llama_index.query_engine.retriever_query_engine import (
     RetrieverQueryEngine,
@@ -110,28 +105,44 @@ def load_data():
 documents = load_data()
 
 # Streamlit UI setup
-st.title('New York Housing Market Explorer')
+st.title('🏙️ New York Housing Market Explorer')
+st.markdown("""
+    Welcome! This tool allows you to explore the New York housing market using natural language queries.
+    Powered by **Qdrant** similarity search and **LlamaIndex** LLM orchestration.
+""")
 
 # Load the dataset
 df_file_path = 'NY-House-Dataset.csv'  # Path to the csv file
 if os.path.exists(df_file_path):
     df = pd.read_csv(df_file_path)
     df["text"] = df.apply(get_text_data, axis=1)
-    st.dataframe(df)  # Display df in the UI
+    with st.expander("📊 Explore Raw Property Data", expanded=False):
+        st.dataframe(df, use_container_width=True)
 else:
     st.error("Data file not found. Please check the path and ensure it's correct.")
 
-# Input from user
-user_query = st.text_input("Enter your query:", "Suggest 3 houses in Manhattan brokered by compass.")
+# Sidebar for search settings
+with st.sidebar:
+    st.header("Search Settings")
+    # Define the options for the radio button
+    options = ['Simple: Qdrant Similarity Search + LLM Call (works well for filtering type of queries)', 'Advanced: Qdrant Similarity Search + Llamaindex Text-to-SQL']
+    # Create a radio button for the options
+    selection = st.radio("Choose search approach:", options, help="Simple uses semantic search. Advanced uses Text-to-SQL for more complex queries.")
 
-# Define the options for the radio button
-options = ['Simple: Qdrant Similarity Search + LLM Call (works well for filtering type of queries)', 'Advanced: Qdrant Similarity Search + Llamaindex Text-to-SQL']
+    st.info("""
+    💡 **Suggested Queries:**
+    - "Co-op for sale in Manhattan"
+    - "3 bedroom houses under $2M"
+    - "Properties brokered by COMPASS"
+    """)
 
-# Create a radio button for the options
-selection = st.radio("Choose an option:", options)
+# Main search form
+with st.form("search_form"):
+    user_query = st.text_input("What are you looking for?", placeholder="e.g., 3 bedroom houses in Manhattan", value="Suggest 3 houses in Manhattan brokered by compass.")
+    submitted = st.form_submit_button("Search 🔍")
 
 # Processing the query
-if st.button("Submit Query"):
+if submitted:
     # Execute different blocks of code based on the selection
     if selection == 'Simple: Qdrant Similarity Search + LLM Call (works well for filtering type of queries)':
         # Part 1, semantic search + LLM call
@@ -149,20 +160,20 @@ if st.button("Submit Query"):
             # Initialize a new dictionary for the current property
             property_dict = {}
             for line in node_content['text'].split('\n'):
-                if line.strip():  # Ensure line is not empty
+                if ': ' in line:  # Ensure line contains a key-value pair
                     key, value = line.split(': ', 1)
                     property_dict[key.strip()] = value.strip()
             # Add the current property dictionary to the list
-            properties_list.append(property_dict)
+            if property_dict:
+                properties_list.append(property_dict)
 
         # properties_list contains all the retrieved property dictionaries
-        with st.status("Retrieving points/nodes based on user query", expanded = True) as status:
+        with st.status("Retrieving points/nodes based on user query...", expanded = True) as status:
             for property_dict in properties_list:
-                st.json(json.dumps(property_dict, indent=4))
-                print(property_dict)
-            status.update(label="Retrieved points/nodes based on user query", state="complete", expanded=False)
+                st.json(property_dict)
+            status.update(label="✅ Retrieved property matches", state="complete", expanded=False)
         
-        with st.status("Simple Method: Generating response based on Similarity Search + LLM Call", expanded = True) as status:
+        with st.status("Generating response...", expanded = True) as status:
             prompt_template = f"""
                 Using the below context information respond to the user query.
                 context: '{properties_list}'
@@ -187,12 +198,14 @@ if st.button("Submit Query"):
 
                 """
             llm_response = llm.complete(prompt_template)
-            response_parts = llm_response.text.split('```')
-            st.markdown(response_parts[0])
+            status.update(label="✅ Response generated", state="complete", expanded=False)
+
+        response_parts = llm_response.text.split('```')
+        st.markdown(response_parts[0])
 
     elif selection == 'Advanced: Qdrant Similarity Search + Llamaindex Text-to-SQL':
         #Part 2, Semantic Search + Text-to-SQL
-        with st.status("Advanced Method: Generating response based on Qdrant Similarity Search + Llamaindex Text-to-SQL", expanded = True):
+        with st.status("Advanced Method: Generating response...", expanded = True) as status:
             df2 = df.drop('text', axis=1)
             #Create a SQLite database and engine
             engine = create_engine("sqlite:///NY_House_Dataset.db?mode=ro", connect_args={"uri": True})
@@ -246,7 +259,7 @@ if st.button("Submit Query"):
             vector_tool = QueryEngineTool.from_defaults(
                 query_engine=retriever_query_engine,
                 description=(
-                    f"Useful for answering questions about different housing listings in New York. Use this to refine your answers"
+                    "Useful for answering questions about different housing listings in New York. Use this to refine your answers"
                 ),
             )
 
@@ -254,4 +267,5 @@ if st.button("Submit Query"):
                 sql_tool, vector_tool, service_context=service_context
             )
             response = query_engine.query(f"{user_query}+. Provide a detailed response and include lONG_NAME, PRICE, name of broker, number of beds, number of baths, propertysqft and FORMATTED_ADDRESS. ALWAYS USE LIKE in WHERE CLAUSE. ALWAYS RESPOND IN WELL FORMATTED MARKDOWN")
-            st.markdown(response.response)
+            status.update(label="✅ Search complete!", state="complete", expanded=False)
+        st.markdown(response.response)
